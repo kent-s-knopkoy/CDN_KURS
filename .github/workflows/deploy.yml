@@ -117,11 +117,13 @@ jobs:
         run: |
           docker compose down -v
 
+  # Деплой отключён для локального сценария (нет удалённого сервера).
+  # Чтобы включить, уберите if: false и задайте секреты DEPLOY_SSH_KEY/DEPLOY_HOST/DEPLOY_USER.
   deploy:
     name: Deploy to Swarm
     runs-on: ubuntu-latest
     needs: build-and-test
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    if: false
     
     steps:
       - name: Checkout code
