@@ -71,22 +71,28 @@ jobs:
           curl -f http://localhost:3002/health || exit 1
           echo "✓ All healthchecks passed"
           
-          # Тестируем кеширование
+          # Очищаем кеш перед тестом, чтобы первый запрос был MISS
+          echo "Clearing cache..."
+          curl -s -X DELETE http://localhost:3002/cache > /dev/null || true
+
+          # Тестируем кеширование (каждый замер — отдельный запрос)
           echo "Testing cache..."
-          # Первый запрос - cache miss
-          cache_status1=$(curl -s -o /dev/null -w "%{http_code}" -H "Accept: text/html" http://localhost:3000/)
-          x_cache1=$(curl -s -I http://localhost:3000/ | grep -i "X-Cache-Status" | tr -d '\r' | cut -d' ' -f2)
-          echo "First request status: $cache_status1, X-Cache-Status: $x_cache1"
+          # Первый запрос - cache MISS
+          resp1=$(curl -s -D - -o /dev/null http://localhost:3000/)
+          x_cache1=$(echo "$resp1" | grep -i "X-Cache-Status" | awk '{print $2}' | tr -d '\r')
+          status1=$(echo "$resp1" | grep -i "^HTTP/" | tail -1 | awk '{print $2}')
+          echo "First request status: $status1, X-Cache-Status: $x_cache1"
           if [ "$x_cache1" != "MISS" ]; then
             echo "ERROR: First request should be MISS, got: $x_cache1"
             exit 1
           fi
-          
-          # Второй запрос - cache hit
+
+          # Второй запрос - cache HIT
           sleep 2
-          cache_status2=$(curl -s -o /dev/null -w "%{http_code}" -H "Accept: text/html" http://localhost:3000/)
-          x_cache2=$(curl -s -I http://localhost:3000/ | grep -i "X-Cache-Status" | tr -d '\r' | cut -d' ' -f2)
-          echo "Second request status: $cache_status2, X-Cache-Status: $x_cache2"
+          resp2=$(curl -s -D - -o /dev/null http://localhost:3000/)
+          x_cache2=$(echo "$resp2" | grep -i "X-Cache-Status" | awk '{print $2}' | tr -d '\r')
+          status2=$(echo "$resp2" | grep -i "^HTTP/" | tail -1 | awk '{print $2}')
+          echo "Second request status: $status2, X-Cache-Status: $x_cache2"
           if [ "$x_cache2" != "HIT" ]; then
             echo "ERROR: Second request should be HIT, got: $x_cache2"
             exit 1
