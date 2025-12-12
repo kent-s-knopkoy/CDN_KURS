@@ -1,0 +1,80 @@
+services:
+  # CDN Origin Server - отдаёт статический контент
+  cdn-origin:
+    build:
+      context: ./cdn-origin
+      dockerfile: Dockerfile
+    container_name: cdn-origin
+    image: cdn-origin:latest
+    ports:
+      - "3001:3001"
+    environment:
+      - PORT=3001
+    networks:
+      - cdn_network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:3001/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # CDN Cache Server - key-value store для кеширования
+  cdn-cache:
+    build:
+      context: ./cdn-cache
+      dockerfile: Dockerfile
+    container_name: cdn-cache
+    image: cdn-cache:latest
+    ports:
+      - "3002:3002"
+    environment:
+      - PORT=3002
+      - MAX_CACHE_SIZE=1000
+      - TTL=3600000
+    networks:
+      - cdn_network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:3002/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # CDN Edge Server - edge-узел с логикой кеширования
+  cdn-edge:
+    build:
+      context: ./cdn-edge
+      dockerfile: Dockerfile
+    container_name: cdn-edge
+    image: cdn-edge:latest
+    ports:
+      - "3000:3000"
+    environment:
+      - PORT=3000
+      - CACHE_HOST=cdn-cache
+      - CACHE_PORT=3002
+      - ORIGIN_HOST=cdn-origin
+      - ORIGIN_PORT=3001
+    networks:
+      - cdn_network
+    depends_on:
+      cdn-cache:
+        condition: service_healthy
+      cdn-origin:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+networks:
+  cdn_network:
+    driver: bridge
+    name: cdn_network
+

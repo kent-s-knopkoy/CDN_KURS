@@ -1,0 +1,130 @@
+services:
+  # CDN Origin Server - 1 реплика
+  cdn-origin:
+    image: cdn-origin:latest
+    ports:
+      - target: 3001
+        published: 3001
+        protocol: tcp
+        mode: ingress
+    environment:
+      - PORT=3001
+    networks:
+      - cdn_overlay
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: on-failure
+        delay: 5s
+        max_attempts: 3
+      update_config:
+        parallelism: 1
+        delay: 10s
+      placement:
+        constraints:
+          - node.role == manager
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 256M
+        reservations:
+          cpus: '0.25'
+          memory: 128M
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:3001/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # CDN Cache Server - 1 реплика
+  cdn-cache:
+    image: cdn-cache:latest
+    ports:
+      - target: 3002
+        published: 3002
+        protocol: tcp
+        mode: ingress
+    environment:
+      - PORT=3002
+      - MAX_CACHE_SIZE=2000
+      - TTL=3600000
+    networks:
+      - cdn_overlay
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: on-failure
+        delay: 5s
+        max_attempts: 3
+      update_config:
+        parallelism: 1
+        delay: 10s
+      placement:
+        constraints:
+          - node.role == manager
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 512M
+        reservations:
+          cpus: '0.5'
+          memory: 256M
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:3002/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # CDN Edge Server - 3 реплики для балансировки нагрузки
+  cdn-edge:
+    image: cdn-edge:latest
+    ports:
+      - target: 3000
+        published: 3000
+        protocol: tcp
+        mode: ingress
+    environment:
+      - PORT=3000
+      - CACHE_HOST=cdn-cache
+      - CACHE_PORT=3002
+      - ORIGIN_HOST=cdn-origin
+      - ORIGIN_PORT=3001
+    networks:
+      - cdn_overlay
+    deploy:
+      replicas: 3
+      restart_policy:
+        condition: on-failure
+        delay: 5s
+        max_attempts: 3
+      update_config:
+        parallelism: 1
+        delay: 10s
+        order: start-first
+      placement:
+        constraints:
+          - node.role == worker
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 256M
+        reservations:
+          cpus: '0.25'
+          memory: 128M
+      labels:
+        - "traefik.enable=true"
+        - "traefik.http.routers.cdn-edge.rule=Host(`cdn.example.com`)"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+networks:
+  cdn_overlay:
+    driver: overlay
+    attachable: true
+

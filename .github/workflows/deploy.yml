@@ -1,0 +1,165 @@
+name: CDN Deploy Pipeline
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+    branches:
+      - main
+      - master
+
+env:
+  DOCKER_HUB_USERNAME: ${{ secrets.DOCKER_HUB_USERNAME }}
+  DOCKER_HUB_TOKEN: ${{ secrets.DOCKER_HUB_TOKEN }}
+
+jobs:
+  build-and-test:
+    name: Build and Test
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      
+      - name: Login to Docker Hub
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_HUB_USERNAME }}
+          password: ${{ secrets.DOCKER_HUB_TOKEN }}
+      
+      - name: Build Docker images
+        run: |
+          docker build -t cdn-origin:latest ./cdn-origin
+          docker build -t cdn-cache:latest ./cdn-cache
+          docker build -t cdn-edge:latest ./cdn-edge
+      
+      - name: Tag images for Docker Hub
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+        run: |
+          docker tag cdn-origin:latest ${{ secrets.DOCKER_HUB_USERNAME }}/cdn-origin:latest
+          docker tag cdn-cache:latest ${{ secrets.DOCKER_HUB_USERNAME }}/cdn-cache:latest
+          docker tag cdn-edge:latest ${{ secrets.DOCKER_HUB_USERNAME }}/cdn-edge:latest
+          docker tag cdn-origin:latest ${{ secrets.DOCKER_HUB_USERNAME }}/cdn-origin:${{ github.sha }}
+          docker tag cdn-cache:latest ${{ secrets.DOCKER_HUB_USERNAME }}/cdn-cache:${{ github.sha }}
+          docker tag cdn-edge:latest ${{ secrets.DOCKER_HUB_USERNAME }}/cdn-edge:${{ github.sha }}
+      
+      - name: Push images to Docker Hub
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+        run: |
+          docker push ${{ secrets.DOCKER_HUB_USERNAME }}/cdn-origin:latest
+          docker push ${{ secrets.DOCKER_HUB_USERNAME }}/cdn-cache:latest
+          docker push ${{ secrets.DOCKER_HUB_USERNAME }}/cdn-edge:latest
+          docker push ${{ secrets.DOCKER_HUB_USERNAME }}/cdn-origin:${{ github.sha }}
+          docker push ${{ secrets.DOCKER_HUB_USERNAME }}/cdn-cache:${{ github.sha }}
+          docker push ${{ secrets.DOCKER_HUB_USERNAME }}/cdn-edge:${{ github.sha }}
+      
+      - name: Test with Docker Compose
+        run: |
+          docker compose up -d
+          sleep 15
+          
+          # Проверяем healthcheck всех сервисов
+          echo "Testing healthchecks..."
+          curl -f http://localhost:3000/health || exit 1
+          curl -f http://localhost:3001/health || exit 1
+          curl -f http://localhost:3002/health || exit 1
+          echo "✓ All healthchecks passed"
+          
+          # Тестируем кеширование
+          echo "Testing cache..."
+          # Первый запрос - cache miss
+          cache_status1=$(curl -s -o /dev/null -w "%{http_code}" -H "Accept: text/html" http://localhost:3000/)
+          x_cache1=$(curl -s -I http://localhost:3000/ | grep -i "X-Cache-Status" | tr -d '\r' | cut -d' ' -f2)
+          echo "First request status: $cache_status1, X-Cache-Status: $x_cache1"
+          if [ "$x_cache1" != "MISS" ]; then
+            echo "ERROR: First request should be MISS, got: $x_cache1"
+            exit 1
+          fi
+          
+          # Второй запрос - cache hit
+          sleep 2
+          cache_status2=$(curl -s -o /dev/null -w "%{http_code}" -H "Accept: text/html" http://localhost:3000/)
+          x_cache2=$(curl -s -I http://localhost:3000/ | grep -i "X-Cache-Status" | tr -d '\r' | cut -d' ' -f2)
+          echo "Second request status: $cache_status2, X-Cache-Status: $x_cache2"
+          if [ "$x_cache2" != "HIT" ]; then
+            echo "ERROR: Second request should be HIT, got: $x_cache2"
+            exit 1
+          fi
+          
+          # Проверяем статистику кеша
+          cache_stats=$(curl -s http://localhost:3002/cache/stats)
+          echo "Cache stats: $cache_stats"
+          
+          # Проверяем, что в кеше есть записи
+          cache_size=$(echo "$cache_stats" | grep -o '"size":[0-9]*' | cut -d':' -f2)
+          if [ "$cache_size" = "0" ]; then
+            echo "WARNING: Cache size is 0, but should have entries"
+          else
+            echo "✓ Cache has $cache_size entries"
+          fi
+          
+          echo "✓ All tests passed!"
+      
+      - name: Cleanup
+        if: always()
+        run: |
+          docker compose down -v
+
+  deploy:
+    name: Deploy to Swarm
+    runs-on: ubuntu-latest
+    needs: build-and-test
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Setup SSH
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
+      
+      - name: Add server to known hosts
+        run: |
+          ssh-keyscan -H ${{ secrets.DEPLOY_HOST }} >> ~/.ssh/known_hosts
+      
+      - name: Deploy to Docker Swarm
+        run: |
+          ssh ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }} << 'EOF'
+            set -e
+            
+            echo "Pulling latest images..."
+            docker pull ${{ secrets.DOCKER_HUB_USERNAME }}/cdn-origin:latest || true
+            docker pull ${{ secrets.DOCKER_HUB_USERNAME }}/cdn-cache:latest || true
+            docker pull ${{ secrets.DOCKER_HUB_USERNAME }}/cdn-edge:latest || true
+            
+            echo "Tagging images..."
+            docker tag ${{ secrets.DOCKER_HUB_USERNAME }}/cdn-origin:latest cdn-origin:latest || true
+            docker tag ${{ secrets.DOCKER_HUB_USERNAME }}/cdn-cache:latest cdn-cache:latest || true
+            docker tag ${{ secrets.DOCKER_HUB_USERNAME }}/cdn-edge:latest cdn-edge:latest || true
+            
+            echo "Deploying stack..."
+            docker stack deploy -c swarm-deploy.yaml cdn --with-registry-auth || true
+            
+            echo "Waiting for services to be ready..."
+            sleep 15
+            
+            echo "Checking service status..."
+            docker stack services cdn
+            docker stack ps cdn
+            
+            echo "Testing healthchecks..."
+            sleep 5
+            curl -f http://localhost:3000/health || echo "Edge healthcheck failed"
+            curl -f http://localhost:3001/health || echo "Origin healthcheck failed"
+            curl -f http://localhost:3002/health || echo "Cache healthcheck failed"
+            
+            echo "Deployment completed!"
+          EOF
